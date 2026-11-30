@@ -523,13 +523,27 @@ export function formatStreamerSignalControlFailure(failure: StreamerSignalContro
   ].filter(Boolean).join(" ");
 }
 
+/**
+ * 是否是 TURN（中转）服务器。只有 http(s) 之外的 turn:/turns: 才算。
+ */
+function isTurnIceServer(iceServer: StreamerControlIceServer): boolean {
+  const urls = Array.isArray(iceServer.urls) ? iceServer.urls : [iceServer.urls];
+  return urls.some((url) => typeof url === "string" && /^turns?:/i.test(url.trim()));
+}
+
 export function buildStreamerRtcConfiguration(
   result: StreamerSignalControlResult | null | undefined,
-  options: { forceRelay?: boolean } = {},
+  options: { forceRelay?: boolean; directOnly?: boolean } = {},
 ): StreamerRtcConfiguration {
   const forceRelay = options.forceRelay ?? result?.forceRelay ?? false;
+  const iceServers = result?.iceServers.map((iceServer) => ({ ...iceServer })) ?? [];
+  // directOnly：把 TURN 摘掉，ICE 只能拿 host/srflx 打洞。
+  // WebRTC 没法表达“优先直连”——只要 TURN 在列表里，打洞失败时它就会挑 relay，
+  // 这就是“过一阵子再连就变成中转、延迟从几毫秒涨到 300ms”的直接原因。
+  // 想验证到底还能不能直连，只能把中转这条退路抽掉。
+  const filtered = options.directOnly ? iceServers.filter((iceServer) => !isTurnIceServer(iceServer)) : iceServers;
   return {
-    iceServers: result?.iceServers.map((iceServer) => ({ ...iceServer })) ?? [],
+    iceServers: filtered,
     iceTransportPolicy: forceRelay ? "relay" : "all",
   };
 }

@@ -150,6 +150,19 @@ function writeLocalCursorPref(visible: boolean): void {
   }
 }
 
+/**
+ * 把界面上的“网络路径”选项翻成 ICE 策略的覆盖值。
+ *
+ * undefined 表示“不表态”，交给 UU 服务端 ack 里的 force_relay 决定；
+ * true 是强制 TURN；false 是显式忽略服务端的中转要求，允许 host/srflx 直连。
+ * 注意 `??` 只对 null/undefined 回退，所以 false 能一路传到 buildStreamerRtcConfiguration。
+ */
+function resolveForceRelayOverride(mode: ConnectionRouteMode): boolean | undefined {
+  if (mode === "relay") return true;
+  if (mode === "direct") return false;
+  return undefined;
+}
+
 // 把底层/协议级英文错误映射成用户能看懂、带“怎么办”的中文；未知错误原样返回。
 function toFriendlyError(message: string): string {
   const text = message || "";
@@ -721,7 +734,7 @@ export function useRemoteControlController() {
         controlConnectType,
       }),
       streamerData: buildStreamerControlStreamerDataJson({ controlId: appControlId }),
-      forceRelay: options.forceRelay ?? (connectionRouteMode === "relay" ? true : undefined),
+      forceRelay: options.forceRelay ?? resolveForceRelayOverride(connectionRouteMode),
       gzipSdp: sdpTransportMode === "gzip",
       targetPlatform: resolveTargetPlatform(),
     });
@@ -753,7 +766,11 @@ export function useRemoteControlController() {
         }
       }
       if (typeof RTCPeerConnection !== "undefined") {
-        await startBrowserRemoteSession({ skipReadinessCheck: true, forceRelay: escalateRelay ? true : undefined });
+        await startBrowserRemoteSession({
+          skipReadinessCheck: true,
+          // 强制直连时不能再被“连续失败就升级中转”的逻辑覆盖，否则用户选了直连却还是走中转。
+          forceRelay: connectionRouteMode === "direct" ? false : escalateRelay ? true : undefined,
+        });
       }
     });
   }
@@ -1388,15 +1405,20 @@ export function useRemoteControlController() {
   const signalGatewayErrorHint = formatSignalGatewayErrorHint(signalGatewayStatus);
   const autoSwitchThresholdLabel = formatAutoSwitchThresholds(browserRemoteState.controlResult);
   const sdpTransportLabel = sdpTransportMode === "gzip" ? "gzip_sdp" : "plain_sdp";
-  const connectionRouteLabel = connectionRouteMode === "relay" ? "强制中转" : "自动路径";
+  const connectionRouteLabel =
+    connectionRouteMode === "relay" ? "强制中转" : connectionRouteMode === "direct" ? "强制直连" : "自动路径";
   const effectiveConnectionRouteLabel =
     connectionRouteMode === "relay"
       ? "强制中转"
-      : browserRemoteState.controlResult?.forceRelay
-        ? "服务端要求中转"
-        : connectionRouteLabel;
+      : connectionRouteMode === "direct"
+        ? "强制直连"
+        : browserRemoteState.controlResult?.forceRelay
+          ? "服务端要求中转"
+          : connectionRouteLabel;
   const serviceRoutePolicyLabel = browserRemoteState.controlResult?.forceRelay
-    ? "服务端要求中转"
+    ? connectionRouteMode === "direct"
+      ? "服务端要求中转（已忽略）"
+      : "服务端要求中转"
     : browserRemoteState.controlResult?.autoSwitchNetwork
       ? "服务端自动切换"
       : "-";

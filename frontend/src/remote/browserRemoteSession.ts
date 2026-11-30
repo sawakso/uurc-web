@@ -399,7 +399,34 @@ export class BrowserRemoteSession {
     this.iceNetworkType = input.iceNetworkType ?? STREAMER_ICE_NETWORK_TYPES.appAuto;
     this.targetPlatform = input.targetPlatform;
     this.processedSignalEventIds.clear();
-    this.peer = this.createPeerConnection(buildStreamerRtcConfiguration(result, { forceRelay: input.forceRelay === true }));
+    // forceRelay === false 是用户显式选了「强制直连」：除了不走 relay 策略，
+    // 还要把 TURN 服务器从列表里摘掉，否则 ICE 打洞失败时照样会回落到中转。
+    const directOnly = input.forceRelay === false;
+    const rtcConfiguration = buildStreamerRtcConfiguration(result, {
+      forceRelay: input.forceRelay === true,
+      directOnly,
+    });
+    // 服务端这次只发了 TURN，那就没有打洞的基础；直接说清楚，别让用户对着“连不上”猜。
+    if (directOnly && rtcConfiguration.iceServers.length === 0) {
+      throw new Error("服务端本次只下发中转服务器，没有可用 STUN，无法强制直连；请把「网络路径」切回自动或强制中转。");
+    }
+    // 服务端为什么要求中转、给了几个 ICE 服务器，全记下来：下次画面变中转时，
+    // 这行是唯一能区分“服务端强制”还是“打洞失败 ICE 自己挑的 relay”的证据。
+    this.recordDebugEvent("session", "control 结果与 ICE 配置", {
+      forceRelay: result.forceRelay ?? null,
+      autoSwitchNetwork: result.autoSwitchNetwork ?? null,
+      relayInsType: result.relayInsType ?? null,
+      iceTransportPolicy: rtcConfiguration.iceTransportPolicy,
+      directOnly,
+      iceServerCount: result.iceServers.length,
+      keptIceServers: rtcConfiguration.iceServers.length,
+      turnStripped: result.iceServers.length - rtcConfiguration.iceServers.length,
+      publisherIsp: result.publisher?.isp ?? null,
+      subscriberIsp: result.subscriber?.isp ?? null,
+      forcePktLoss: result.forceAutoSwitchPacketLoss ?? null,
+      forceLatency: result.forceAutoSwitchLatency ?? null,
+    });
+    this.peer = this.createPeerConnection(rtcConfiguration);
     this.createStreamerDataChannels(this.peer);
     this.createStreamerMediaTransceivers(this.peer);
     this.peer.onicecandidate = (event) => {

@@ -356,6 +356,27 @@ describe("streamer protocol constants", () => {
     });
   });
 
+  it("strips TURN servers when the user forces a direct path", () => {
+    const control = normalizeStreamerSignalControlAck([
+      "success",
+      {
+        client_id: "controlled-1",
+        iceServers: [
+          { urls: "turn:relay.example:3478?transport=udp", username: "turn-user", credential: "turn-pass" },
+          { urls: ["stun:stun.example:3478", "stun:stun2.example:3478"] },
+        ],
+        force_relay: true,
+      },
+    ]);
+
+    // ICE 只要还能拿到 TURN，打洞失败时就会回落到中转；想让“强制直连”有意义，
+    // 必须把 TURN 从服务器列表里摘掉，只留 STUN。
+    expect(buildStreamerRtcConfiguration(control.result, { forceRelay: false, directOnly: true })).toEqual({
+      iceServers: [{ urls: ["stun:stun.example:3478", "stun:stun2.example:3478"] }],
+      iceTransportPolicy: "all",
+    });
+  });
+
   it("builds app-compatible signal headers with room token and gzip SDP support", () => {
     expect(buildStreamerSignalHeaders({ token: "room-token" })).toEqual({
       "X-NRD-AUTH": "room-token",

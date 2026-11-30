@@ -140,7 +140,14 @@ export function RemoteControlSettingsDrawer({
               <input type="radio" name="connectionRouteMode" checked={connectionRouteMode === "relay"} onChange={() => onConnectionRouteModeChange("relay")} />
               <span>强制 UU 中转</span>
             </label>
+            <label>
+              <input type="radio" name="connectionRouteMode" checked={connectionRouteMode === "direct"} onChange={() => onConnectionRouteModeChange("direct")} />
+              <span>强制直连</span>
+            </label>
           </fieldset>
+          <small>
+            服务端有时会把已连过的设备判成“必须中转”（延迟会跳到几百毫秒）。选「强制直连」会忽略它的中转要求，让浏览器自己打洞；打不通再切回自动。
+          </small>
         </div>
       </details>
     </details>

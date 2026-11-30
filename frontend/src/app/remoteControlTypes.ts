@@ -21,7 +21,17 @@ export type BusyAction =
   | null;
 
 export type SdpTransportMode = "gzip" | "plain";
-export type ConnectionRouteMode = "auto" | "relay";
+/**
+ * 网络路径策略：
+ * - auto：不表态，由 UU 服务端决定（ack 里 force_relay 为真就走中转）
+ * - relay：强制 TURN 中转（local candidate 只有 relay）
+ * - direct：忽略服务端的 force_relay，强制允许 host/srflx 直连
+ *
+ * direct 存在的理由：服务端有时会在一段时间后把同一台设备判成“必须中转”，
+ * 但那台机器的 P2P 其实是通的（之前一直是几毫秒直连）。这时忽略 ack 的
+ * force_relay 让浏览器自己打洞，往往能回到直连。
+ */
+export type ConnectionRouteMode = "auto" | "relay" | "direct";
 export type RemoteStageViewMode = "fit" | "fill";
 
 export type RoomJoinContext = {
