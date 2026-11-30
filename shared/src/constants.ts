@@ -10,10 +10,10 @@ export const API_HOST = "api.nrd.nie.163.com";
  *   VC = 主版本*100000 + 次版本*1000 + 修订号
  * 取证办法：下载官方 APK（https://api.nrd.nie.163.com/api/v1/release/dl/2 会 302
  * 到 uuyc_<版本>.apk），读 AndroidManifest 的 versionName / versionCode。
- * 2026-11-25 实测官方 APK 为 4.48.2 / 448002。
+ * 2026-11-30 实测官方 APK 为 4.49.0 / 449000。
  */
-export const VERSION_CODE = "448002";
-export const VERSION_NAME = "4.48.2";
+export const VERSION_CODE = "449000";
+export const VERSION_NAME = "4.49.0";
 export const APP_SIGNING_KEY = "alWiSzXZTLu3WfFnw13uBru3";
 
 export const DEVICE_GROUPS_PATH = "/api/v1/device/groups/of/my";
