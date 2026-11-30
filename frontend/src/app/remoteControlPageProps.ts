@@ -58,6 +58,8 @@ export interface RemoteControlPageProps {
   connectionRouteMode: ConnectionRouteMode;
   controlChannelLabel: string;
   controlChannelState: RTCDataChannelState;
+  /** 直连能力普查的一句话结论：为什么这次只能走中转。 */
+  directPathDiagnosisLabel: string;
   debugEvents: BrowserRemoteSessionState["debugEvents"];
   deviceNotFound: boolean;
   effectiveConnectionRouteLabel: string;

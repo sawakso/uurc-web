@@ -23,6 +23,7 @@ import {
   STREAMER_SIMPLE_ACTION_TYPES,
   type DecodedStreamerControlMessage,
   type StreamerConnectionPath,
+  type StreamerControlIceServer,
   type StreamerDataChannelLabel,
   type StreamerIceNetworkType,
   type StreamerMouseButtonKind,
@@ -221,8 +222,36 @@ export interface BrowserRemoteDebugEvent {
   details?: Record<string, unknown>;
 }
 
+/**
+ * 直连为什么不可用。ICE 只会告诉你“最终走了哪条路”，不会告诉你“为什么只能走那条路”。
+ * 这里靠 getStats() 里全部的 candidate / candidate-pair 做一次普查，把责任落到具体一侧：
+ * 是本机学不到公网地址，还是对面没有公网地址，还是两边都有映射但打洞包被丢了。
+ */
+export type BrowserRemoteDirectBlockReason =
+  | "direct"
+  | "no-local-srflx"
+  | "no-remote-srflx"
+  | "punch-blocked"
+  | "unknown";
+
+export interface BrowserRemoteCandidateCensus {
+  localHost: number;
+  localSrflx: number;
+  localRelay: number;
+  remoteHost: number;
+  remoteSrflx: number;
+  remoteRelay: number;
+  /** 已成功的 host/srflx 候选对数量（>0 说明打洞本来是通的）。 */
+  directPairsSucceeded: number;
+  /** 尝试过但失败的直连候选对数量（>0 说明打洞包被丢了）。 */
+  directPairsFailed: number;
+  reason: BrowserRemoteDirectBlockReason;
+  detail: string;
+}
+
 export interface BrowserRemoteSessionState {
   appControlId: string;
+  candidateCensus?: BrowserRemoteCandidateCensus;
   clientId?: string;
   connectionPath: StreamerConnectionPath;
   controlIceIdMatch?: boolean;
@@ -289,6 +318,8 @@ export class BrowserRemoteSession {
       }
     | undefined;
   private previousVideoElementSample: BrowserRemoteVideoElementSample | undefined;
+  /** 上一次记进调试日志的“直连不可用原因”，只在原因变化时记一次，避免每秒刷屏。 */
+  private lastDirectBlockReason: BrowserRemoteDirectBlockReason | undefined;
   private state: BrowserRemoteSessionState = {
     appControlId: "",
     connectionPath: "unknown",
@@ -313,6 +344,7 @@ export class BrowserRemoteSession {
   getState(): BrowserRemoteSessionState {
     return {
       ...this.state,
+      candidateCensus: this.state.candidateCensus ? { ...this.state.candidateCensus } : undefined,
       dataChannels: { ...this.state.dataChannels },
       debugEvents: [...this.debugEvents],
       inboundVideo: this.state.inboundVideo ? { ...this.state.inboundVideo } : undefined,
@@ -361,8 +393,10 @@ export class BrowserRemoteSession {
     this.heldMouseButtons.clear();
     this.previousStatsSample = undefined;
     this.previousVideoElementSample = undefined;
+    this.lastDirectBlockReason = undefined;
     this.setState({
       appControlId: "",
+      candidateCensus: undefined,
       connectionPath: "unknown",
       dataChannels: {},
       debugEvents: this.debugEvents,
@@ -418,9 +452,13 @@ export class BrowserRemoteSession {
       relayInsType: result.relayInsType ?? null,
       iceTransportPolicy: rtcConfiguration.iceTransportPolicy,
       directOnly,
+      // 具体地址（不含账号密码）必须记：只有“给了几个”没法判断服务端到底还发不发 STUN、
+      // 中转节点落在哪个机房——而这两点直接决定延迟是 5ms 还是 300ms。
+      iceServerUrls: summarizeIceServers(result.iceServers),
+      keptIceServerUrls: summarizeIceServers(rtcConfiguration.iceServers),
       iceServerCount: result.iceServers.length,
       keptIceServers: rtcConfiguration.iceServers.length,
-      turnStripped: result.iceServers.length - rtcConfiguration.iceServers.length,
+      turnStripped: summarizeIceServers(result.iceServers).length - summarizeIceServers(rtcConfiguration.iceServers).length,
       publisherIsp: result.publisher?.isp ?? null,
       subscriberIsp: result.subscriber?.isp ?? null,
       forcePktLoss: result.forceAutoSwitchPacketLoss ?? null,
@@ -585,6 +623,7 @@ export class BrowserRemoteSession {
     const sampledAtMs = this.now();
     const previousFlowStatus = this.state.videoFlow?.status;
     const selectedCandidatePair = readSelectedCandidatePair(report);
+    const candidateCensus = readCandidateCensus(report, selectedCandidatePair.pair);
     const inboundVideo = readInboundVideoStats(report);
     const videoFlow = diagnoseVideoFlow({
       nowMs: sampledAtMs,
@@ -605,11 +644,27 @@ export class BrowserRemoteSession {
     };
     this.setState({
       ...this.state,
+      candidateCensus,
       connectionPath: selectedCandidatePair.connectionPath,
       inboundVideo,
       selectedCandidatePair: selectedCandidatePair.pair,
       videoFlow,
     });
+    // “为什么只能走中转”只记一次：原因变化时才写日志，避免每秒刷屏把真正的事件挤掉。
+    if (candidateCensus && candidateCensus.reason !== this.lastDirectBlockReason) {
+      this.lastDirectBlockReason = candidateCensus.reason;
+      this.recordDebugEvent(
+        "stats",
+        candidateCensus.reason === "direct" ? "当前是直连" : `直连不可用：${candidateCensus.detail}`,
+        {
+          reason: candidateCensus.reason,
+          local: `host=${candidateCensus.localHost} srflx=${candidateCensus.localSrflx} relay=${candidateCensus.localRelay}`,
+          remote: `host=${candidateCensus.remoteHost} srflx=${candidateCensus.remoteSrflx} relay=${candidateCensus.remoteRelay}`,
+          directPairs: `succeeded=${candidateCensus.directPairsSucceeded} failed=${candidateCensus.directPairsFailed}`,
+          selectedPair: selectedCandidatePair.pair,
+        },
+      );
+    }
     this.recordDebugEvent("stats", videoFlow.title, {
       status: videoFlow.status,
       delta: videoFlow.delta,
@@ -1623,6 +1678,116 @@ function readSelectedCandidatePair(report: BrowserRemoteStatsReport): {
     }),
     pair,
   };
+}
+
+/**
+ * 把 getStats() 里所有 candidate / candidate-pair 汇总成一次“直连能力普查”。
+ *
+ * 判断依据只有三条，且都能从统计里读出来：
+ * 1. 本机 collected 的候选里有没有 srflx（= 有没有学到自己的公网地址）；
+ * 2. 对端发过来的候选里有没有 srflx/host（= 对面有没有可打的地址）；
+ * 3. 有没有任何 host↔srflx 候选对成功过（= 打洞包到底通不通）。
+ */
+function readCandidateCensus(
+  report: BrowserRemoteStatsReport,
+  pair: BrowserRemoteSelectedCandidatePair | undefined,
+): BrowserRemoteCandidateCensus | undefined {
+  const records: Record<string, unknown>[] = [];
+  const byId = new Map<string, Record<string, unknown>>();
+  report.forEach((value) => {
+    const record = asRecord(value);
+    if (!record) return;
+    records.push(record);
+    const id = stringValue(record.id);
+    if (id) byId.set(id, record);
+  });
+  if (records.length === 0) return undefined;
+
+  const localCandidates = new Map<string, string>();
+  const remoteCandidates = new Map<string, string>();
+  const pairs: Array<{ localType: string; remoteType: string; state: string }> = [];
+  for (const record of records) {
+    const type = stringValue(record.type);
+    if (type === "local-candidate") {
+      const candidateType = stringValue(record.candidateType);
+      localCandidates.set(candidateStatsKey(record, candidateType), candidateType);
+    } else if (type === "remote-candidate") {
+      const candidateType = stringValue(record.candidateType);
+      remoteCandidates.set(candidateStatsKey(record, candidateType), candidateType);
+    } else if (type === "candidate-pair") {
+      const local = byId.get(stringValue(record.localCandidateId));
+      const remote = byId.get(stringValue(record.remoteCandidateId));
+      pairs.push({
+        localType: stringValue(local?.candidateType),
+        remoteType: stringValue(remote?.candidateType),
+        state: stringValue(record.state),
+      });
+    }
+  }
+
+  const countOf = (candidates: Map<string, string>, candidateType: string): number =>
+    [...candidates.values()].filter((value) => value === candidateType).length;
+
+  let directPairsSucceeded = 0;
+  let directPairsFailed = 0;
+  for (const candidatePair of pairs) {
+    if (!candidatePair.localType || !candidatePair.remoteType) continue;
+    if (candidatePair.localType === "relay" || candidatePair.remoteType === "relay") continue;
+    if (candidatePair.state === "succeeded" || candidatePair.state === "in-progress") directPairsSucceeded += 1;
+    else if (candidatePair.state === "failed") directPairsFailed += 1;
+  }
+
+  const census: BrowserRemoteCandidateCensus = {
+    localHost: countOf(localCandidates, "host"),
+    localSrflx: countOf(localCandidates, "srflx") + countOf(localCandidates, "prflx"),
+    localRelay: countOf(localCandidates, "relay"),
+    remoteHost: countOf(remoteCandidates, "host"),
+    remoteSrflx: countOf(remoteCandidates, "srflx") + countOf(remoteCandidates, "prflx"),
+    remoteRelay: countOf(remoteCandidates, "relay"),
+    directPairsSucceeded,
+    directPairsFailed,
+    reason: "unknown",
+    detail: "候选统计还没出来",
+  };
+
+  const selectedIsRelay = pair?.localCandidateType === "relay" || pair?.remoteCandidateType === "relay";
+  if (!pair || (!pair.localCandidateType && !pair.remoteCandidateType)) return census;
+  if (!selectedIsRelay) {
+    census.reason = "direct";
+    census.detail = `${pair.localCandidateType ?? "-"} ↔ ${pair.remoteCandidateType ?? "-"}，已经是直连`;
+    return census;
+  }
+  if (census.localSrflx === 0) {
+    census.reason = "no-local-srflx";
+    census.detail = "本机没学到公网映射（STUN 不通或本次只下发了中转），只能靠中转";
+    return census;
+  }
+  if (census.remoteSrflx === 0 && census.remoteHost === 0) {
+    census.reason = "no-remote-srflx";
+    census.detail = "被控端没给出可直连的地址（对方在对称 NAT / 大内网后面）";
+    return census;
+  }
+  census.reason = "punch-blocked";
+  census.detail =
+    census.directPairsFailed > 0
+      ? `两侧都有公网映射，但 ${census.directPairsFailed} 条直连候选对全部失败：打洞包被丢了（企业网防火墙 / 对称 NAT）`
+      : "两侧都有公网映射，但没有一条直连候选对成功：打洞包被丢了（企业网防火墙 / 对称 NAT）";
+  return census;
+}
+
+/** 只保留 url（去掉 username/credential），用于在调试日志里看清“到底下发了什么”。 */
+function summarizeIceServers(iceServers: StreamerControlIceServer[]): string[] {
+  return iceServers.flatMap((iceServer) => {
+    const urls = Array.isArray(iceServer.urls) ? iceServer.urls : [iceServer.urls];
+    return urls.filter((url): url is string => typeof url === "string" && url.length > 0);
+  });
+}
+
+function candidateStatsKey(record: Record<string, unknown>, candidateType: string): string {
+  const address = stringValue(record.address) || stringValue(record.ip);
+  const port = record.port === undefined ? "" : String(record.port);
+  if (address) return `${candidateType}|${address}|${port}`;
+  return `${candidateType}|${stringValue(record.id)}`;
 }
 
 function readInboundVideoStats(report: BrowserRemoteStatsReport): BrowserRemoteInboundVideoStats | undefined {

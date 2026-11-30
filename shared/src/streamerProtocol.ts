@@ -524,11 +524,18 @@ export function formatStreamerSignalControlFailure(failure: StreamerSignalContro
 }
 
 /**
- * 是否是 TURN（中转）服务器。只有 http(s) 之外的 turn:/turns: 才算。
+ * 按 URL 粒度摘掉 TURN，而不是按整条 iceServer 摘。
+ *
+ * UU 下发的同一条记录里经常把 `stun:host:3478` 和 `turn:host:3478` 塞进同一个 urls 数组
+ * （同一台机器既做反射又做中转）。按整条过滤会把这条 STUN 一起带走，结果本机连自己的
+ * 公网地址都学不到 —— 直连不仅没成功，还会被误判成“服务端只给了中转”。
  */
-function isTurnIceServer(iceServer: StreamerControlIceServer): boolean {
-  const urls = Array.isArray(iceServer.urls) ? iceServer.urls : [iceServer.urls];
-  return urls.some((url) => typeof url === "string" && /^turns?:/i.test(url.trim()));
+function stripTurnUrls(iceServer: StreamerControlIceServer): StreamerControlIceServer | null {
+  const urls = (Array.isArray(iceServer.urls) ? iceServer.urls : [iceServer.urls]).filter(
+    (url) => typeof url !== "string" || !/^turns?:/i.test(url.trim()),
+  );
+  if (urls.length === 0) return null;
+  return { ...iceServer, urls: urls.length === 1 ? urls[0] : urls };
 }
 
 export function buildStreamerRtcConfiguration(
@@ -541,7 +548,11 @@ export function buildStreamerRtcConfiguration(
   // WebRTC 没法表达“优先直连”——只要 TURN 在列表里，打洞失败时它就会挑 relay，
   // 这就是“过一阵子再连就变成中转、延迟从几毫秒涨到 300ms”的直接原因。
   // 想验证到底还能不能直连，只能把中转这条退路抽掉。
-  const filtered = options.directOnly ? iceServers.filter((iceServer) => !isTurnIceServer(iceServer)) : iceServers;
+  const filtered = options.directOnly
+    ? iceServers
+        .map(stripTurnUrls)
+        .filter((iceServer): iceServer is StreamerControlIceServer => iceServer !== null)
+    : iceServers;
   return {
     iceServers: filtered,
     iceTransportPolicy: forceRelay ? "relay" : "all",

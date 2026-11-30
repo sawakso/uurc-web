@@ -1472,6 +1472,93 @@ describe("BrowserRemoteSession", () => {
     });
   });
 
+  it("explains why only a relay path was available when the local side never learned a public mapping", async () => {
+    const api = new FakeRemoteApi();
+    const peer = new FakePeerConnection();
+    const session = new BrowserRemoteSession({
+      api,
+      createPeerConnection: (configuration) => {
+        peer.configuration = configuration;
+        return peer;
+      },
+    });
+    await session.start({
+      appControlId: "control-1",
+      appDataBase64: "Cg==",
+      streamerData: "{}",
+    });
+    peer.stats = new Map<string, Record<string, unknown>>([
+      [
+        "pair-1",
+        {
+          id: "pair-1",
+          type: "candidate-pair",
+          selected: true,
+          state: "succeeded",
+          localCandidateId: "local-1",
+          remoteCandidateId: "remote-1",
+        },
+      ],
+      ["local-1", { id: "local-1", type: "local-candidate", candidateType: "relay", address: "203.0.113.10", port: 50000 }],
+      ["remote-1", { id: "remote-1", type: "remote-candidate", candidateType: "srflx", address: "198.51.100.7", port: 6000 }],
+    ]);
+
+    await session.refreshConnectionStats();
+
+    expect(session.getState().candidateCensus).toMatchObject({
+      localSrflx: 0,
+      localRelay: 1,
+      remoteSrflx: 1,
+      reason: "no-local-srflx",
+    });
+  });
+
+  it("blames the punch when both sides published public addresses but every direct pair failed", async () => {
+    const api = new FakeRemoteApi();
+    const peer = new FakePeerConnection();
+    const session = new BrowserRemoteSession({
+      api,
+      createPeerConnection: (configuration) => {
+        peer.configuration = configuration;
+        return peer;
+      },
+    });
+    await session.start({
+      appControlId: "control-1",
+      appDataBase64: "Cg==",
+      streamerData: "{}",
+    });
+    peer.stats = new Map<string, Record<string, unknown>>([
+      [
+        "pair-relay",
+        {
+          id: "pair-relay",
+          type: "candidate-pair",
+          selected: true,
+          state: "succeeded",
+          localCandidateId: "local-relay",
+          remoteCandidateId: "remote-srflx",
+        },
+      ],
+      [
+        "pair-direct",
+        { id: "pair-direct", type: "candidate-pair", state: "failed", localCandidateId: "local-srflx", remoteCandidateId: "remote-srflx" },
+      ],
+      ["local-srflx", { id: "local-srflx", type: "local-candidate", candidateType: "srflx", address: "60.186.79.27", port: 58866 }],
+      ["local-relay", { id: "local-relay", type: "local-candidate", candidateType: "relay", address: "203.0.113.10", port: 50000 }],
+      ["remote-srflx", { id: "remote-srflx", type: "remote-candidate", candidateType: "srflx", address: "198.51.100.7", port: 6000 }],
+    ]);
+
+    await session.refreshConnectionStats();
+
+    expect(session.getState().candidateCensus).toMatchObject({
+      localSrflx: 1,
+      remoteSrflx: 1,
+      directPairsFailed: 1,
+      reason: "punch-blocked",
+    });
+  });
+
   it("classifies private host candidate pairs as LAN", async () => {
     const api = new FakeRemoteApi();
     const peer = new FakePeerConnection();

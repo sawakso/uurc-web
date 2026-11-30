@@ -377,6 +377,29 @@ describe("streamer protocol constants", () => {
     });
   });
 
+  it("keeps the STUN url when one server entry mixes STUN and TURN", () => {
+    const control = normalizeStreamerSignalControlAck([
+      "success",
+      {
+        client_id: "controlled-1",
+        // UU 常见形态：同一台机器（这里是 :3478）既做反射又做中转，两条 url 塞进同一条记录。
+        iceServers: [
+          {
+            urls: ["stun:relay.example:3478", "turn:relay.example:3478?transport=udp"],
+            username: "turn-user",
+            credential: "turn-pass",
+          },
+        ],
+      },
+    ]);
+
+    // 按整条过滤会把 STUN 一起摘掉 → 本机学不到公网地址 → 直连必然失败且会误报“只给了中转”。
+    expect(buildStreamerRtcConfiguration(control.result, { forceRelay: false, directOnly: true })).toEqual({
+      iceServers: [{ urls: "stun:relay.example:3478", username: "turn-user", credential: "turn-pass" }],
+      iceTransportPolicy: "all",
+    });
+  });
+
   it("builds app-compatible signal headers with room token and gzip SDP support", () => {
     expect(buildStreamerSignalHeaders({ token: "room-token" })).toEqual({
       "X-NRD-AUTH": "room-token",

@@ -14,6 +14,7 @@ export function RemoteControlDiagnosticsDrawer({
   connectionPathLabel,
   controlChannelLabel,
   debugEvents,
+  directPathDiagnosisLabel,
   effectiveConnectionRouteLabel,
   iceControlStatusLabel,
   inboundVideoStatsLabel,
@@ -49,6 +50,7 @@ export function RemoteControlDiagnosticsDrawer({
   | "connectionPathLabel"
   | "controlChannelLabel"
   | "debugEvents"
+  | "directPathDiagnosisLabel"
   | "effectiveConnectionRouteLabel"
   | "iceControlStatusLabel"
   | "inboundVideoStatsLabel"
@@ -89,6 +91,7 @@ export function RemoteControlDiagnosticsDrawer({
         <StatusRow label="浏览器控制" value={browserRtcDescription} />
         <StatusRow label="实际路径" value={connectionPathLabel} />
         <StatusRow label="候选链路" value={candidatePairSummary} />
+        <StatusRow label="直连诊断" value={directPathDiagnosisLabel} />
         <StatusRow label="链路策略" value={effectiveConnectionRouteLabel} />
         <StatusRow label="服务链路" value={serviceRoutePolicyLabel} />
         <StatusRow label="部署运行时" value={runtimeProfile ? `${runtimeProfile.runtime} · ${runtimeProfile.signalGateway}` : "-"} />

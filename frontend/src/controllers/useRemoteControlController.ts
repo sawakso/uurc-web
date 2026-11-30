@@ -69,6 +69,7 @@ import {
   createSingleTrackMediaStream,
   formatAutoSwitchThresholds,
   formatBrowserRemoteStage,
+  formatCandidateCensus,
   formatConnectionPath,
   formatDataChannelState,
   getRemoteConnectionQuality,
@@ -748,11 +749,14 @@ export function useRemoteControlController() {
     });
   }
 
-  async function handleReconnectRemote() {
+  async function handleReconnectRemote(options: { routeMode?: ConnectionRouteMode } = {}) {
     await run("reconnect", async () => {
       resetBrowserRemoteSession();
+      // 切换「网络路径」时会带着新模式立即重连：setState 是异步的，闭包里读到的还是旧值，
+      // 不显式传进来就会“点了强制直连，重连后仍然是中转”，这正是延迟没变化的原因之一。
+      const routeMode = options.routeMode ?? connectionRouteMode;
       // 自动切换方案：默认“自动路径”多次重连仍失败时，升级为强制 UU 中转以提升成功率。
-      const escalateRelay = connectionRouteMode === "auto" && autoReconnectAttemptCount >= 2;
+      const escalateRelay = routeMode === "auto" && autoReconnectAttemptCount >= 2;
       if (!signalGatewayMatchesRoom) {
         const status = await startRemoteSignalGateway({
           gzipSdp: sdpTransportMode === "gzip",
@@ -769,10 +773,19 @@ export function useRemoteControlController() {
         await startBrowserRemoteSession({
           skipReadinessCheck: true,
           // 强制直连时不能再被“连续失败就升级中转”的逻辑覆盖，否则用户选了直连却还是走中转。
-          forceRelay: connectionRouteMode === "direct" ? false : escalateRelay ? true : undefined,
+          forceRelay: routeMode === "direct" ? false : escalateRelay ? true : undefined,
         });
       }
     });
+  }
+
+  /**
+   * 切换「网络路径」必须立刻生效：浏览器不会因为设置变了就换路径，
+   * 旧的中转连接会一直挂着，用户点了「强制直连」却看到延迟没有任何变化。
+   */
+  function handleConnectionRouteModeChange(mode: ConnectionRouteMode) {
+    setConnectionRouteMode(mode);
+    if (browserRemoteSession.current) void handleReconnectRemote({ routeMode: mode });
   }
 
   async function applyLatestSignalEvents(session = browserRemoteSession.current) {
@@ -1396,9 +1409,13 @@ export function useRemoteControlController() {
     signalGatewayMatchesRoom,
   ]);
   const selectedCandidatePair = browserRemoteState.selectedCandidatePair;
+  // 只写 local -> remote 会掩盖关键信息：relay/udp 是延迟百毫秒的中转，
+  // relay/tcp 则说明这条 UDP 都被封了，只能走 TCP 隧道，延迟还会再翻一倍。
   const candidatePairSummary = selectedCandidatePair
-    ? `${selectedCandidatePair.localCandidateType ?? "-"} -> ${selectedCandidatePair.remoteCandidateType ?? "-"}`
+    ? `${selectedCandidatePair.localCandidateType ?? "-"} -> ${selectedCandidatePair.remoteCandidateType ?? "-"}` +
+      (selectedCandidatePair.protocol ? ` (${selectedCandidatePair.protocol})` : "")
     : "-";
+  const directPathDiagnosisLabel = formatCandidateCensus(browserRemoteState.candidateCensus);
   const networkSwitchSummary = summarizeSwitchNetworkNotify(signalEvents);
   const unexpectedSignalEventSummary = summarizeUnexpectedSignalEvents(signalEvents, remoteBootstrap?.signalEvents ?? []);
   const signalServerOptions = remoteBootstrap?.signalServers ?? [];
@@ -1662,6 +1679,7 @@ export function useRemoteControlController() {
     connectionQuality,
     connectionPathLabel,
     connectionRouteMode,
+    directPathDiagnosisLabel,
     controlChannelLabel,
     controlChannelState,
     debugEvents,
@@ -1728,7 +1746,7 @@ export function useRemoteControlController() {
     videoFlowLabel,
     onAutoReconnectEnabledChange: setAutoReconnectEnabled,
     onAutoConnectChange: setAutoConnect,
-    onConnectionRouteModeChange: setConnectionRouteMode,
+    onConnectionRouteModeChange: handleConnectionRouteModeChange,
     onForceJoinChange: setForceJoin,
     onNextAction: () => void handleNextAction(),
     onReconnectRemote: () => void handleReconnectRemote(),

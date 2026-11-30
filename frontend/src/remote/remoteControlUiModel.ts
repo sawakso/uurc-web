@@ -545,6 +545,18 @@ export function formatInboundVideoStats(stats: BrowserRemoteSessionState["inboun
   return parts.length > 0 ? parts.join(" · ") : "-";
 }
 
+/**
+ * 把候选普查翻译成一句人话，直接回答“为什么这次是中转、上次是直连”。
+ * 诊断页里只显示 relay -> srflx 是没用的，用户看不出问题出在哪一侧。
+ */
+export function formatCandidateCensus(census: BrowserRemoteSessionState["candidateCensus"]): string {
+  if (!census) return "-";
+  const counters =
+    `本机 host=${census.localHost} srflx=${census.localSrflx} relay=${census.localRelay}` +
+    ` / 对端 host=${census.remoteHost} srflx=${census.remoteSrflx} relay=${census.remoteRelay}`;
+  return `${census.detail}（${counters}）`;
+}
+
 export function formatVideoFlow(state: BrowserRemoteSessionState): string {
   const flow = state.videoFlow;
   if (!flow) return state.stage === "connected" ? "连接中" : "-";
