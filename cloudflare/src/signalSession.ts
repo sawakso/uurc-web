@@ -178,6 +178,10 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
     return this.tunnelSocket !== null;
   }
 
+  private signalPath(): "tunnel" | "direct" {
+    return this.tunnelSocket ? "tunnel" : "direct";
+  }
+
   private attachTunnel(socket: WebSocket): void {
     // 只留最新一条：中继端重连时旧连接可能还挂着，留着会把帧发进死管道。
     this.detachTunnel();
@@ -328,6 +332,7 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
       roomConfig,
       rawHeaders: this.rawHeaders,
       startedAt,
+      signalPath: this.signalPath(),
     }));
 
     let lastError: unknown;
@@ -346,6 +351,7 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
       roomConfig,
       rawHeaders: this.rawHeaders,
       startedAt,
+      signalPath: this.signalPath(),
       error: redactSignalGatewayToken(errorMessage(lastError), roomConfig.token),
     }));
   }
@@ -400,7 +406,9 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
   private async connectToSignalServer(signalServer: string, roomConfig: StreamerRoomConfig, startedAt: string): Promise<void> {
     // 有中继端在线就走隧道：源 IP 变成国内宽带的地址，UU 才不会用
     // international_connect_denied 把这条连接打回来。
-    const socket = this.tunnelSocket
+    const useTunnel = this.tunnelSocket !== null;
+    console.log(`[uurc-do] connecting signal server via ${useTunnel ? "tunnel" : "direct"} path: ${signalServer}`);
+    const socket = useTunnel
       ? await this.openTunnelWebSocket(signalServer, this.rawHeaders, roomConfig.timeout ?? 10000)
       : await openSignalWebSocket(signalServer, this.rawHeaders, roomConfig.timeout);
     this.socket = socket;
@@ -466,6 +474,7 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
       startedAt,
       selectedSignalServer: signalServer,
       connectionId: this.connectionId,
+      signalPath: this.signalPath(),
     }));
   }
 

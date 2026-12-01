@@ -1882,7 +1882,7 @@ export function classifyStreamerConnectionPath(input: StreamerStatsPathInput): S
 
 export interface AnalyzeRemoteSignalReadinessInput {
   events: readonly RemoteSignalGatewayEvent[];
-  signalStatus?: Pick<RemoteSignalGatewayStatus, "status" | "selectedSignalServer" | "updatedAt"> | null;
+  signalStatus?: Pick<RemoteSignalGatewayStatus, "status" | "selectedSignalServer" | "signalPath" | "updatedAt"> | null;
 }
 
 export function analyzeRemoteSignalReadiness(
@@ -1992,6 +1992,7 @@ export function analyzeRemoteSignalReadiness(
     stage,
     blocker,
     selectedSignalServer: input.signalStatus?.selectedSignalServer,
+    signalPath: input.signalStatus?.signalPath,
     updatedAt: input.signalStatus?.updatedAt,
     lastEventAt: input.events.at(-1)?.receivedAt,
     terminalSignal: removeUndefinedTerminalSignalFields(terminalSignal),

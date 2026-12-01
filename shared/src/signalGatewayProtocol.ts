@@ -85,6 +85,7 @@ export function createSignalGatewayStatus({
   connectionId,
   error,
   selectedSignalServer,
+  signalPath,
   updatedAt = new Date().toISOString(),
 }: {
   status: RemoteSignalGatewayStatus["status"];
@@ -94,6 +95,7 @@ export function createSignalGatewayStatus({
   connectionId?: string;
   error?: string;
   selectedSignalServer?: string;
+  signalPath?: RemoteSignalGatewayStatus["signalPath"];
   updatedAt?: string;
 }): RemoteSignalGatewayStatus {
   return {
@@ -104,6 +106,7 @@ export function createSignalGatewayStatus({
     signalHeaders: redactSignalGatewayHeaders(rawHeaders),
     signalControl: buildSignalGatewayControlStatus(),
     connectionId,
+    ...(signalPath ? { signalPath } : {}),
     startedAt,
     updatedAt,
     error,

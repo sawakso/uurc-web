@@ -265,6 +265,27 @@
   border-radius: 999px;
 }
 
+.readiness-strip header .readiness-path {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.readiness-strip header .readiness-path-tunnel {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+}
+
+.readiness-strip header .readiness-path-direct {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+}
+
 .readiness-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

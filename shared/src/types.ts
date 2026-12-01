@@ -372,6 +372,12 @@ export interface RemoteSignalGatewayStatus {
     ackTimeoutMs: number;
   };
   connectionId?: string;
+  /**
+   * 这一跳信令实际走的路径：
+   *   tunnel —— 经国内中继端代连（源 IP 是国内宽带）
+   *   direct —— Worker 自己直连（源 IP 在境外，UU 会 international_connect_denied）
+   */
+  signalPath?: "tunnel" | "direct";
   startedAt?: string;
   updatedAt: string;
   error?: string;
@@ -400,6 +406,8 @@ export interface RemoteSignalReadinessDiagnostics {
   stage: RemoteSignalReadinessStage;
   blocker: RemoteSignalReadinessBlocker;
   selectedSignalServer?: string;
+  /** 这一跳信令实际走的路径，见 RemoteSignalGatewayStatus.signalPath。 */
+  signalPath?: "tunnel" | "direct";
   updatedAt?: string;
   lastEventAt?: string;
   terminalSignal?: {

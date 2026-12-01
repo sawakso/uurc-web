@@ -9,6 +9,18 @@ export function ReadinessStrip({ diagnostics }: { diagnostics: RemoteSignalReadi
           <strong>{getReadinessTitle(diagnostics)}</strong>
         </div>
         <code>{diagnostics.stage}</code>
+        {diagnostics.signalPath ? (
+          <span
+            className={`readiness-path ${diagnostics.signalPath === "tunnel" ? "readiness-path-tunnel" : "readiness-path-direct"}`}
+            title={
+              diagnostics.signalPath === "tunnel"
+                ? "信令经国内中继端发出，源 IP 是国内宽带"
+                : "信令由 Worker 直接发出，源 IP 在境外，UU 可能拒绝"
+            }
+          >
+            {diagnostics.signalPath === "tunnel" ? "国内中继" : "境外直连"}
+          </span>
+        ) : null}
       </header>
       <div className="readiness-steps">
         <ReadinessStep ok={diagnostics.checks.signalGatewayConnected} label={diagnostics.checks.signalGatewayConnected ? "连接服务已就绪" : "等待连接服务"} />
