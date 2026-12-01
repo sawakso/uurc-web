@@ -52,6 +52,32 @@ export function createRemoteRouter(remoteControl: RemoteControlService): Router 
     res.json(remoteControl.getSignalGatewayStatus());
   });
 
+  // 诊断：确认「从 Worker 发出去的请求」落在哪个出口。
+  //
+  // UU 会用 code=900006 / msg=international_connect_denied 直接拒绝跨境连接
+  // （2026-12-01 12:00 VIP 上线后开始强制，之前不拦）。而我们的信令连接是后端
+  // Worker 发出的，Cloudflare 在中国大陆没有节点，出口通常是 HKG/NRT/SIN 之类，
+  // 于是被判定成“国际连接”。这个端点把出口 IP 和 colo 打出来，用来佐证/推翻该判断。
+  router.get("/remote/signal/egress", async (_req, res, next) => {
+    try {
+      const trace = await fetch("https://www.cloudflare.com/cdn-cgi/trace", {
+        headers: { "cache-control": "no-store" },
+      }).then((response) => response.text());
+      const fields: Record<string, string> = {};
+      for (const line of trace.split("\n")) {
+        const index = line.indexOf("=");
+        if (index > 0) fields[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+      }
+      res.json({
+        egressIp: fields.ip,
+        egressCountry: fields.loc,
+        egressColo: fields.colo,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/remote/signal/events", (_req, res) => {
     res.json(remoteControl.getSignalGatewayEvents());
   });

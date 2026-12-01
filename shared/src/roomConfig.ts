@@ -41,6 +41,7 @@ export function normalizeStreamerRoomConfig(body: unknown): StreamerRoomConfig |
     reportUrl: stringValue(readAny(candidate, ["reportUrl", "report_url"])),
     reportServerAddress: stringValue(readAny(candidate, ["reportServerAddress", "report_server_address"])),
     appData: normalizeAppData(readAny(candidate, ["appData", "app_data"])),
+    internationalConnect: booleanValue(readAny(candidate, ["internationalConnect", "international_connect"])),
   };
 }
 
@@ -55,6 +56,7 @@ export function summarizeStreamerRoomConfig(config: StreamerRoomConfig | null): 
     reportUrl: config.reportUrl,
     reportServerAddress: config.reportServerAddress,
     appDataPresent: Boolean(config.appData),
+    internationalConnect: config.internationalConnect,
   };
 }
 
@@ -137,6 +139,18 @@ function numberValue(value: unknown): number | undefined {
   if (typeof value === "string" && value.trim()) {
     const parsed = Number.parseInt(value, 10);
     if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+// 服务端有时给 bool，有时给 0/1 或 "true"/"false"，统一收成布尔。
+function booleanValue(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1") return true;
+    if (normalized === "false" || normalized === "0") return false;
   }
   return undefined;
 }

@@ -130,6 +130,13 @@ export interface StreamerRoomConfig {
   reportUrl?: string;
   reportServerAddress?: string;
   appData?: string;
+  /**
+   * 服务端下发的「是否允许跨境连接」。
+   *
+   * false 时，从境外出口发起的 control 会被 code=900006 / international_connect_denied 拒绝。
+   * 2026-12-01 12:00 UU 上线 VIP 后才开始强制（「全球远控节点」是 SVIP 权益）。
+   */
+  internationalConnect?: boolean;
 }
 
 export interface StreamerRoomConfigSummary {
@@ -141,6 +148,7 @@ export interface StreamerRoomConfigSummary {
   reportUrl?: string;
   reportServerAddress?: string;
   appDataPresent: boolean;
+  internationalConnect?: boolean;
 }
 
 export interface RoomJoinUpstreamSummary {

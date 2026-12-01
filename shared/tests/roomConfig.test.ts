@@ -82,6 +82,7 @@ describe("room config normalization", () => {
       reportUrl: "https://report.example/qos",
       reportServerAddress: "report.example:443",
       appData: undefined,
+      internationalConnect: false,
     });
   });
 
