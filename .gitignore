@@ -21,3 +21,6 @@ node_modules/
 *.log
 .DS_Store
 .analysis/
+
+# 中继端的隧道口令，绝不入库
+relay/config.json

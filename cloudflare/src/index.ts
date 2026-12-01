@@ -47,6 +47,11 @@ interface Env {
   ACCESS_AUD?: string;
   OWNER_PASSPHRASE?: string;
   SESSION_SECRET?: string;
+  /**
+   * 中继端（国内机器）连隧道用的共享口令。在控制台按 Secret 配，别写进仓库。
+   * 没配时隧道端点直接 503，信令会退回直连（境外出口，会被 UU 判国际连接）。
+   */
+  TUNNEL_TOKEN?: string;
 }
 
 class BodyTooLargeError extends Error {}
@@ -88,6 +93,13 @@ export default {
     }
     if (url.pathname.startsWith("/api/remote/")) {
       return handleRemoteApi(request, env);
+    }
+    // 中继端隧道。挂成 /api/share 前缀是刻意的：Cloudflare Access 的 bypass 应用
+    // 只放行 /share、/api/share、/assets 三条路径，其它路径在边缘就被 Access 挡掉，
+    // 家里的中继端根本连不进来。隧道自己的身份校验在 DO 里用 TUNNEL_TOKEN 完成。
+    if (url.pathname === "/api/share/tunnel") {
+      const session = env.REMOTE_SIGNAL_SESSION.getByName(OWNER_SESSION_NAME);
+      return session.fetch(request);
     }
     // 分享链接：访客没有主人登录态，所以这条路径自身承担鉴权（口令 / 主控令牌）。
     if (url.pathname.startsWith("/api/share/")) {

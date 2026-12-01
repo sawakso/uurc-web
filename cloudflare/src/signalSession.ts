@@ -32,6 +32,14 @@ import type {
   StreamerRoomConfig,
 } from "@uurc/shared/types";
 
+import {
+  decodeBase64,
+  encodeBase64,
+  type TunnelDownstreamMessage,
+  type TunnelFrameData,
+  type TunnelUpstreamMessage,
+} from "./tunnelProtocol.js";
+
 const SOCKET_IO_NAMESPACE = "/";
 const ENGINE_IO_OPEN = "0";
 const ENGINE_IO_CLOSE = "1";
@@ -45,7 +53,34 @@ type CompressionFormat = "gzip" | "deflate" | "deflate-raw";
 
 type JsonRecord = Record<string, unknown>;
 
-type SignalSessionEnv = Record<string, never>;
+interface SignalSessionEnv {
+  /**
+   * 中继端（国内机器）连隧道时用的共享口令。
+   *
+   * 没配置时隧道一律拒绝——比默认放行安全：宁可用不了，也不能让别人接到这条管道上，
+   * 那等于把房间令牌和整条远控链路交出去。
+   */
+  TUNNEL_TOKEN?: string;
+}
+
+/**
+ * 上游 socket 的最小接口。
+ *
+ * 直连时是真正的 WebSocket；走隧道时是 TunnelSocket（帧由中继端代发）。
+ * 两者只需要满足这几个方法，DO 里的 socket.io 编解码逻辑一行都不用改。
+ */
+interface UpstreamSocket {
+  binaryType: string;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: UpstreamListener): void;
+  removeEventListener(type: string, listener: UpstreamListener): void;
+}
+
+// WebSocket 的事件对象是 MessageEvent / CloseEvent 等具体 DOM 类型，
+// 这里只关心 data/code/reason，用 any 做桥接，避免每个监听器都要写一长串断言。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type UpstreamListener = (event: any) => void;
 
 interface EngineOpenPacket {
   sid?: string;
@@ -72,7 +107,7 @@ interface SocketIoPacket {
 }
 
 export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
-  private socket: WebSocket | null = null;
+  private socket: UpstreamSocket | null = null;
   private connectionId: string | undefined;
   private status: RemoteSignalGatewayStatus | null = null;
   private rawHeaders: Record<string, string> = {};
@@ -80,6 +115,10 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
   private pendingAcks = new Map<number, PendingAck>();
   private pendingBinaryPacket: PendingBinaryPacket | null = null;
   private manualClose = false;
+  /** 中继端（国内机器）连上来的隧道 socket；为空表示只能直连。 */
+  private tunnelSocket: WebSocket | null = null;
+  private nextTunnelId = 0;
+  private tunnelSockets = new Map<number, TunnelSocket>();
 
   constructor(ctx: DurableObjectState, env: SignalSessionEnv) {
     super(ctx, env);
@@ -102,6 +141,139 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
         this.writeStatus(this.status);
       }
     });
+  }
+
+  /**
+   * 中继端连进来的入口。
+   *
+   * Worker 把 `/api/share/tunnel` 原样转到这里（Cloudflare Access 的 bypass 只放行
+   * `/share`、`/api/share`、`/assets` 三条路径，隧道只能挂在这个前缀下）。
+   * 用 TUNNEL_TOKEN 自证身份——没配就一律拒绝，宁可不可用也不能让陌生人接上这条管道：
+   * 它承载着房间令牌和整条远控链路。
+   */
+  async fetch(request: Request): Promise<Response> {
+    if ((request.headers.get("Upgrade") ?? "").toLowerCase() !== "websocket") {
+      return new Response("expected websocket upgrade", { status: 426 });
+    }
+
+    const expected = this.env.TUNNEL_TOKEN?.trim() ?? "";
+    if (!expected) {
+      return new Response("tunnel disabled: TUNNEL_TOKEN is not configured", { status: 503 });
+    }
+    const provided = request.headers.get("x-uurc-tunnel-token")?.trim() ?? "";
+    if (!constantTimeEqual(provided, expected)) {
+      console.log("[uurc-do] rejected tunnel: bad token");
+      return new Response("forbidden", { status: 403 });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    server.accept();
+    this.attachTunnel(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** 中继端是否在线——决定走隧道还是退回直连。 */
+  hasTunnel(): boolean {
+    return this.tunnelSocket !== null;
+  }
+
+  private attachTunnel(socket: WebSocket): void {
+    // 只留最新一条：中继端重连时旧连接可能还挂着，留着会把帧发进死管道。
+    this.detachTunnel();
+    this.tunnelSocket = socket;
+    console.log("[uurc-do] tunnel attached");
+
+    socket.addEventListener("message", (event) => {
+      this.handleTunnelMessage(event.data);
+    });
+    socket.addEventListener("close", () => {
+      if (this.tunnelSocket === socket) {
+        console.log("[uurc-do] tunnel closed");
+        this.detachTunnel();
+      }
+    });
+    socket.addEventListener("error", () => {
+      if (this.tunnelSocket === socket) this.detachTunnel();
+    });
+  }
+
+  private detachTunnel(): void {
+    const socket = this.tunnelSocket;
+    this.tunnelSocket = null;
+    for (const [id, tunnelSocket] of this.tunnelSockets) {
+      tunnelSocket.dispatchClose(1006, "tunnel closed");
+      this.tunnelSockets.delete(id);
+    }
+    if (socket) {
+      try {
+        socket.close(1000, "detached");
+      } catch {
+        // 已经断了就算了。
+      }
+    }
+  }
+
+  private handleTunnelMessage(raw: unknown): void {
+    if (typeof raw !== "string") return;
+    let message: TunnelUpstreamMessage;
+    try {
+      message = JSON.parse(raw) as TunnelUpstreamMessage;
+    } catch {
+      console.log("[uurc-do] dropped malformed tunnel frame");
+      return;
+    }
+
+    const socket = this.tunnelSockets.get(message.id);
+    if (!socket) return;
+
+    switch (message.op) {
+      case "open_ok":
+        socket.dispatchOpenOk();
+        break;
+      case "open_error":
+        this.tunnelSockets.delete(message.id);
+        socket.dispatchOpenError(message.message);
+        break;
+      case "recv":
+        socket.dispatchMessage(decodeTunnelFrame(message.data));
+        break;
+      case "closed":
+        this.tunnelSockets.delete(message.id);
+        socket.dispatchClose(message.code ?? 1006, message.reason ?? "");
+        break;
+      case "error":
+        socket.dispatchError(message.message);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** 供 TunnelSocket 回写帧用。 */
+  postTunnel(message: TunnelDownstreamMessage): void {
+    const tunnel = this.tunnelSocket;
+    if (!tunnel) throw new Error("signal tunnel is offline");
+    tunnel.send(JSON.stringify(message));
+  }
+
+  private async openTunnelWebSocket(
+    signalServer: string,
+    headers: Record<string, string>,
+    timeoutMs: number,
+  ): Promise<UpstreamSocket> {
+    if (!this.tunnelSocket) throw new Error("signal tunnel is offline");
+    const id = this.nextTunnelId++;
+    const socket = new TunnelSocket(this, id);
+    this.tunnelSockets.set(id, socket);
+    this.postTunnel({
+      op: "open",
+      id,
+      url: buildEngineIoWebSocketUrl(signalServer),
+      headers: { ...headers },
+    });
+    await socket.waitForOpen(timeoutMs);
+    return socket;
   }
 
   async getStatus(): Promise<RemoteSignalGatewayStatus> {
@@ -226,7 +398,11 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
   }
 
   private async connectToSignalServer(signalServer: string, roomConfig: StreamerRoomConfig, startedAt: string): Promise<void> {
-    const socket = await openSignalWebSocket(signalServer, this.rawHeaders, roomConfig.timeout);
+    // 有中继端在线就走隧道：源 IP 变成国内宽带的地址，UU 才不会用
+    // international_connect_denied 把这条连接打回来。
+    const socket = this.tunnelSocket
+      ? await this.openTunnelWebSocket(signalServer, this.rawHeaders, roomConfig.timeout ?? 10000)
+      : await openSignalWebSocket(signalServer, this.rawHeaders, roomConfig.timeout);
     this.socket = socket;
     this.manualClose = false;
 
@@ -449,7 +625,7 @@ export class RemoteSignalSession extends DurableObject<SignalSessionEnv> {
     this.socket?.send(frame);
   }
 
-  private handleSocketClose(event: CloseEvent): void {
+  private handleSocketClose(event: { code?: number; reason?: string }): void {
     console.log(`[uurc-do] upstream socket close code=${event.code} reason=${event.reason} manual=${this.manualClose}`);
     for (const [id, pending] of this.pendingAcks) {
       clearTimeout(pending.timeout);
@@ -577,7 +753,7 @@ async function openSignalWebSocket(
   signalServer: string,
   headers: Record<string, string>,
   timeoutMs = 10000,
-): Promise<WebSocket> {
+): Promise<UpstreamSocket> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -594,7 +770,7 @@ async function openSignalWebSocket(
     }
     socket.binaryType = "arraybuffer";
     socket.accept();
-    return socket;
+    return socket as unknown as UpstreamSocket;
   } finally {
     clearTimeout(timeout);
   }
@@ -832,3 +1008,132 @@ export const __signalSessionTest = {
   parseSocketIoPacket,
   stripEngineIoBinaryFramePrefix,
 };
+
+/**
+ * 走隧道的「上游 socket」。
+ *
+ * 对外暴露的方法和真实 WebSocket 一致，所以 DO 里那套 socket.io 编解码完全复用；
+ * 内部只是把帧交给中继端，由它从国内宽带发出去。
+ */
+class TunnelSocket implements UpstreamSocket {
+  binaryType = "arraybuffer";
+  private listeners = new Map<string, Set<UpstreamListener>>();
+  private openWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
+  private failure: Error | null = null;
+
+  constructor(
+    private readonly session: RemoteSignalSession,
+    private readonly id: number,
+  ) {}
+
+  send(data: string | Uint8Array): void {
+    if (this.failure) return;
+    try {
+      this.session.postTunnel({
+        op: "send",
+        id: this.id,
+        data:
+          typeof data === "string"
+            ? { kind: "text", body: data }
+            : { kind: "binary", body: encodeBase64(data) },
+      });
+    } catch (error) {
+      this.failure = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.failure) return;
+    this.failure = new Error(`tunnel socket closed code=${code ?? ""}`);
+    try {
+      this.session.postTunnel({ op: "close", id: this.id, code, reason });
+    } catch {
+      // 隧道已经断了，无需再通知。
+    }
+  }
+
+  addEventListener(type: string, listener: UpstreamListener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: UpstreamListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  waitForOpen(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.openWaiter = null;
+        reject(new Error(`signal tunnel open timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.openWaiter = {
+        resolve: () => {
+          clearTimeout(timer);
+          this.openWaiter = null;
+          resolve();
+        },
+        reject: (error: Error) => {
+          clearTimeout(timer);
+          this.openWaiter = null;
+          reject(error);
+        },
+      };
+    });
+  }
+
+  dispatchOpenOk(): void {
+    this.openWaiter?.resolve();
+  }
+
+  dispatchOpenError(message: string): void {
+    const error = new Error(`signal tunnel open failed: ${message}`);
+    this.failure = error;
+    this.openWaiter?.reject(error);
+  }
+
+  dispatchMessage(data: string | Uint8Array): void {
+    this.emit("message", { data });
+  }
+
+  dispatchClose(code: number, reason: string): void {
+    this.failure ??= new Error(`tunnel socket closed code=${code}`);
+    this.emit("close", { code, reason });
+  }
+
+  dispatchError(message: string): void {
+    this.failure ??= new Error(message);
+    this.emit("error", { data: message });
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      try {
+        listener(event);
+      } catch {
+        // 监听器自己的异常不该影响其它监听器。
+      }
+    }
+  }
+}
+
+function decodeTunnelFrame(frame: TunnelFrameData): string | Uint8Array {
+  return frame.kind === "text" ? frame.body : decodeBase64(frame.body);
+}
+
+/**
+ * 定长比较，避免用 `===` 逐字节短路泄漏口令长度与前缀。
+ * 隧道口令是长随机串，这里只做最基本的防时序侧信道处理。
+ */
+function constantTimeEqual(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    diff |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return diff === 0;
+}
