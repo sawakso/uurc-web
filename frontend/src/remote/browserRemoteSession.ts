@@ -419,10 +419,21 @@ export class BrowserRemoteSession {
     });
     const result = control.control.result;
     if (!result) {
+      // 服务端连 ControlResult 都没给：把 ack 原样留下来，否则界面上只能看到一句“被拒绝”。
+      this.recordDebugEvent("session", "signal control 未返回 ControlResult", {
+        rawAck: safeJsonPreview(control.control),
+      });
       throw new Error("signal control ack did not include a ControlResult");
     }
     const failure = getStreamerSignalControlFailure(control.control);
     if (failure) {
+      this.recordDebugEvent("session", `signal control 被拒绝：${formatStreamerSignalControlFailure(failure)}`, {
+        ackStatus: failure.ackStatus,
+        code: failure.code,
+        msg: failure.msg,
+        protocolError: failure.protocolError,
+        rawAck: safeJsonPreview(control.control),
+      });
       throw new Error(`signal control ack failed: ${formatStreamerSignalControlFailure(failure)}`);
     }
 
@@ -1987,5 +1998,20 @@ function assignBoolean<T extends object, K extends keyof T>(target: T, key: K, v
 function assignOptionalNumber<T extends object, K extends keyof T>(target: T, key: K, value: unknown): void {
   if (typeof value === "number" && Number.isFinite(value)) {
     target[key] = value as T[K];
+  }
+}
+
+/**
+ * 把 ack 之类的原始返回压成一行短文本，供调试抽屉展示。
+ *
+ * 失败诊断最缺的就是服务端原话：只写“被拒绝”无法区分设备忙、版本不匹配还是账号限制。
+ * 这里限长，避免把整段 SDP/ICE 列表塞进环形缓冲。
+ */
+function safeJsonPreview(value: unknown, maxLength = 600): string {
+  try {
+    const text = JSON.stringify(value) ?? String(value);
+    return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+  } catch {
+    return String(value);
   }
 }
