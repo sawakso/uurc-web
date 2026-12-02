@@ -20,7 +20,7 @@
  *   { "token": "...", "url": "wss://uurc.sawakso.com/api/share/tunnel" }
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -72,8 +72,35 @@ let tunnel = null;
 let reconnectDelay = config.reconnectBaseMs;
 let shuttingDown = false;
 
+/**
+ * 日志自己写文件，不靠 shell 重定向。
+ *
+ * 原因：计划任务原来用 `cmd.exe /c start-relay.cmd` 起进程，而 cmd 对 LF 换行
+ * 的批处理解析有 bug（会把重定向后的首个字符吃掉，"relay.mjs" 变 "elay.mjs"），
+ * 结果 node 从来没起来过。改成任务直接执行 node，日志由进程自己落盘。
+ */
+const LOG_FILE = join(here, "relay.log");
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+
+function rotateLogIfNeeded() {
+  try {
+    if (statSync(LOG_FILE).size > LOG_MAX_BYTES) {
+      renameSync(LOG_FILE, join(here, "relay.log.1"));
+    }
+  } catch {
+    // 文件还不存在，第一次写的时候自然就创建了。
+  }
+}
+
 function log(...args) {
-  console.log(new Date().toISOString(), "[relay]", ...args);
+  const line = `${new Date().toISOString()} [relay] ${args.join(" ")}`;
+  console.log(line);
+  try {
+    rotateLogIfNeeded();
+    appendFileSync(LOG_FILE, `${line}\n`, "utf8");
+  } catch {
+    // 写不了日志不能影响中继本身。
+  }
 }
 
 function connectTunnel() {

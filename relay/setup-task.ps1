@@ -63,9 +63,20 @@ try {
     Write-Step "removed previous task"
   }
 
+  # Run node.exe directly. Going through `cmd.exe /c start-relay.cmd` looked tidy
+  # but broke for real: cmd misparses LF-only batch files and ate the first
+  # character after the redirect, so node never actually started.
+  $nodeExe = "D:\Adobe\node\node.exe"
+  if (-not (Test-Path $nodeExe)) {
+    $found = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+    if (-not $found) { throw "node.exe not found; install Node or edit `$nodeExe" }
+    $nodeExe = $found
+  }
+  Write-Step "node: $nodeExe"
+
   $action = New-ScheduledTaskAction `
-    -Execute "cmd.exe" `
-    -Argument "/c `"$relayDir\start-relay.cmd`"" `
+    -Execute $nodeExe `
+    -Argument "relay.mjs" `
     -WorkingDirectory $relayDir
 
   $trigger = New-ScheduledTaskTrigger -AtStartup

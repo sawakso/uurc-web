@@ -1,0 +1,5 @@
+# cmd.exe 对 LF 换行的批处理解析有 bug：会把重定向后的首个字符吃掉
+# （"relay.mjs" 变 "elay.mjs"），导致计划任务里的 node 从来没启动过。
+# 批处理必须锁定 CRLF，无论在哪个平台检出。
+*.cmd text eol=crlf
+*.bat text eol=crlf
